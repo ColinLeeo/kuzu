@@ -34,6 +34,7 @@ void PyQueryResult::initialize(py::handle& m) {
         .def("isSuccess", &PyQueryResult::isSuccess)
         .def("getErrorMessage", &PyQueryResult::getErrorMessage)
         .def("getCompilingTime", &PyQueryResult::getCompilingTime)
+        .def("getPlanningTime", &PyQueryResult::getPlanningTime)
         .def("getExecutionTime", &PyQueryResult::getExecutionTime)
         .def("getNumTuples", &PyQueryResult::getNumTuples);
     // PyDateTime_IMPORT is a macro that must be invoked before calling any other cpython datetime
@@ -363,6 +364,10 @@ double PyQueryResult::getExecutionTime() {
 
 double PyQueryResult::getCompilingTime() {
     return queryResult->getQuerySummary()->getCompilingTime();
+}
+
+double PyQueryResult::getPlanningTime() {
+    return queryResult->getQuerySummary()->getPlanningTime();
 }
 
 size_t PyQueryResult::getNumTuples() {

@@ -2,6 +2,7 @@
 #include "binder/query/reading_clause/bound_load_from.h"
 #include "binder/query/reading_clause/bound_match_clause.h"
 #include "binder/query/reading_clause/bound_table_function_call.h"
+#include "common/exception/runtime.h"
 #include "planner/planner.h"
 
 using namespace kuzu::binder;
@@ -33,6 +34,12 @@ void Planner::planReadingClause(const BoundReadingClause& readingClause,
 void Planner::planMatchClause(const BoundReadingClause& readingClause,
     std::vector<std::unique_ptr<LogicalPlan>>& plans) {
     auto& boundMatchClause = readingClause.constCast<BoundMatchClause>();
+    if (usesSubgraphCardinality() &&
+        (boundMatchClause.getMatchClauseType() != MatchClauseType::MATCH || plans.size() != 1 ||
+            !plans[0]->isEmpty())) {
+        throw RuntimeException("KUZU_SUBGRAPH_CARDINALITY_FILE supports one non-optional MATCH "
+                               "clause per query.");
+    }
     auto queryGraphCollection = boundMatchClause.getQueryGraphCollection();
     auto predicates = boundMatchClause.getConjunctivePredicates();
     switch (boundMatchClause.getMatchClauseType()) {

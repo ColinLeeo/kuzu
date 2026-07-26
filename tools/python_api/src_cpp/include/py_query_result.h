@@ -50,6 +50,8 @@ public:
 
     double getCompilingTime();
 
+    double getPlanningTime();
+
     size_t getNumTuples();
 
 private:

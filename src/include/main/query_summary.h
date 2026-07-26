@@ -11,6 +11,7 @@ namespace main {
  */
 struct PreparedSummary { // NOLINT(*-pro-type-member-init)
     double compilingTime = 0;
+    double planningTime = 0;
     common::StatementType statementType;
 };
 
@@ -27,11 +28,16 @@ public:
      */
     KUZU_API double getCompilingTime() const;
     /**
+     * @return query planning time in milliseconds. Planning time is a subset of compiling time.
+     */
+    KUZU_API double getPlanningTime() const;
+    /**
      * @return query execution time in milliseconds.
      */
     KUZU_API double getExecutionTime() const;
 
     void incrementCompilingTime(double increment);
+    void incrementPlanningTime(double increment);
     void incrementExecutionTime(double increment);
 
     void setPreparedSummary(PreparedSummary preparedSummary_);

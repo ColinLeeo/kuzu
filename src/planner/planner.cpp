@@ -2,6 +2,7 @@
 
 #include "binder/bound_explain.h"
 #include "main/client_context.h"
+#include "planner/join_order/cardinality_hijack.h"
 
 using namespace kuzu::binder;
 using namespace kuzu::catalog;
@@ -57,7 +58,14 @@ void PropertyExprCollection::clear() {
 Planner::Planner(main::ClientContext* clientContext) : clientContext{clientContext} {
     cardinalityEstimator = CardinalityEstimator(clientContext);
     context = JoinOrderEnumeratorContext();
+    cardHijacker = std::make_unique<CardinalityHijacker>(clientContext);
+    planCandidateLogDir = main::ClientContext::getEnvVariable("KUZU_PLAN_CANDIDATE_LOG_DIR");
+    dpPlanTraceLogDir = main::ClientContext::getEnvVariable("KUZU_DP_TRACE_LOG_DIR");
+    disableHashJoinMaxCostPrune =
+        main::ClientContext::getEnvVariable("KUZU_DISABLE_HASH_JOIN_MAX_COST_PRUNE") == "1";
 }
+
+Planner::~Planner() = default;
 
 std::unique_ptr<LogicalPlan> Planner::getBestPlan(const BoundStatement& statement) {
     auto plan = std::make_unique<LogicalPlan>();

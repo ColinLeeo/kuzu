@@ -1,4 +1,6 @@
 #include "graph_test/graph_test.h"
+#include "planner/join_order/cardinality_hijack.h"
+#include "planner/join_order/join_order_util.h"
 #include "planner/operator/logical_plan_util.h"
 #include "test_runner/test_runner.h"
 
@@ -148,6 +150,51 @@ TEST_F(CardinalityTest, TestPopulatedAfterOptimizations) {
         }
     };
     checkFunc(plan->getLastOperator().get());
+}
+
+TEST_F(CardinalityTest, TestFullToFactorizedCardinality) {
+    auto nodePlan = getRoot("EXPLAIN LOGICAL MATCH (p:person) RETURN p.ID");
+    auto [_, scan] = getSource(nodePlan->getLastOperator().get());
+    EXPECT_EQ(1234, planner::JoinOrderUtil::getFactorizedCardinality(1234, *scan));
+
+    auto relPlan =
+        getRoot("EXPLAIN LOGICAL MATCH (p1:person)-[:knows]->(p2:person) RETURN p1.ID, p2.ID");
+    auto* extend =
+        getOpWithType(relPlan->getLastOperator().get(), planner::LogicalOperatorType::EXTEND);
+    ASSERT_NE(nullptr, extend);
+    static constexpr uint64_t targetFullCardinality = 1000000;
+    auto factorized =
+        planner::JoinOrderUtil::getFactorizedCardinality(targetFullCardinality, *extend);
+    ASSERT_GT(factorized, 1);
+    extend->setCardinality(factorized);
+    EXPECT_GE(planner::JoinOrderUtil::getFullyFlatCardinality(*extend), targetFullCardinality);
+    extend->setCardinality(factorized - 1);
+    EXPECT_LT(planner::JoinOrderUtil::getFullyFlatCardinality(*extend), targetFullCardinality);
+}
+
+TEST_F(CardinalityTest, TestPlanCostCopy) {
+    auto plan = getRoot("EXPLAIN LOGICAL MATCH (p:person) RETURN p.ID");
+    plan->setCost(123);
+
+    auto shallowCopy = plan->shallowCopy();
+    EXPECT_EQ(123, shallowCopy->getCost());
+
+    auto deepCopy = plan->deepCopy();
+    EXPECT_EQ(123, deepCopy->getCost());
+}
+
+TEST_F(CardinalityTest, TestExternalCardinalitySignature) {
+    auto edgefulA = planner::CardinalityHijacker::makeSignature(
+        {"a", "b"}, {"person", "person"}, {"e1", "e2"}, {"knows", "likes"});
+    auto edgefulB = planner::CardinalityHijacker::makeSignature(
+        {"b", "c"}, {"person", "comment"}, {"e2", "e1"}, {"likes", "knows"});
+    EXPECT_EQ(edgefulA, edgefulB);
+
+    auto singletonA =
+        planner::CardinalityHijacker::makeSignature({"a"}, {"person"}, {}, {});
+    auto singletonB =
+        planner::CardinalityHijacker::makeSignature({"b"}, {"person"}, {}, {});
+    EXPECT_NE(singletonA, singletonB);
 }
 
 } // namespace testing

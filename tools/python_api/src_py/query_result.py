@@ -425,6 +425,15 @@ class QueryResult:
         self.check_for_query_result_close()
         return self._query_result.getCompilingTime()
 
+    def get_planning_time(self) -> int:
+        """Get the query planning time in milliseconds.
+
+        Planning time is the portion of compilation spent generating the logical plan,
+        including join-order enumeration.
+        """
+        self.check_for_query_result_close()
+        return self._query_result.getPlanningTime()
+
     def get_num_tuples(self) -> int:
         """
         Get the number of tuples which the query returned.

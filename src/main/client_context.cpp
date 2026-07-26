@@ -1,5 +1,10 @@
 #include "main/client_context.h"
 
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+
 #include "binder/binder.h"
 #include "common/exception/checkpoint.h"
 #include "common/exception/connection.h"
@@ -14,6 +19,7 @@
 #include "main/database.h"
 #include "main/database_manager.h"
 #include "main/db_config.h"
+#include "main/plan_printer.h"
 #include "optimizer/optimizer.h"
 #include "parser/parser.h"
 #include "parser/visitor/standalone_call_rewriter.h"
@@ -25,6 +31,8 @@
 #include "storage/buffer_manager/spiller.h"
 #include "storage/storage_manager.h"
 #include "transaction/transaction_context.h"
+
+#include "json.hpp"
 
 #if defined(_WIN32)
 #include "common/windows_utils.h"
@@ -40,6 +48,71 @@ using namespace kuzu::transaction;
 
 namespace kuzu {
 namespace main {
+
+namespace {
+
+void persistPrepareTiming(const PreparedSummary& summary, bool success) {
+    const auto path = ClientContext::getEnvVariable("KUZU_PREPARE_TIMING_FILE");
+    if (path.empty()) {
+        return;
+    }
+    const auto tmpPath = path + ".tmp";
+    try {
+        std::ofstream output{tmpPath, std::ios::out | std::ios::trunc};
+        if (!output.is_open()) {
+            return;
+        }
+        output << std::setprecision(17) << "{\"compile_ms\":" << summary.compilingTime
+               << ",\"plan_ms\":" << summary.planningTime
+               << ",\"other_compile_ms\":"
+               << std::max(0.0, summary.compilingTime - summary.planningTime)
+               << ",\"success\":" << (success ? "true" : "false")
+               << "}\n";
+        output.close();
+        if (!output) {
+            return;
+        }
+        std::error_code error;
+        std::filesystem::rename(tmpPath, path, error);
+        if (error) {
+            std::filesystem::remove(path, error);
+            error.clear();
+            std::filesystem::rename(tmpPath, path, error);
+        }
+    } catch (...) {
+        // Timing persistence is diagnostic and must never change query behavior.
+    }
+}
+
+void persistPreparedPlan(const planner::LogicalPlan* plan) {
+    const auto path = ClientContext::getEnvVariable("KUZU_PREPARED_PLAN_FILE");
+    if (path.empty() || plan == nullptr) {
+        return;
+    }
+    const auto tmpPath = path + ".tmp";
+    try {
+        std::ofstream output{tmpPath, std::ios::out | std::ios::trunc};
+        if (!output.is_open()) {
+            return;
+        }
+        output << PlanPrinter::printPlanToJson(plan).dump(2) << "\n";
+        output.close();
+        if (!output) {
+            return;
+        }
+        std::error_code error;
+        std::filesystem::rename(tmpPath, path, error);
+        if (error) {
+            std::filesystem::remove(path, error);
+            error.clear();
+            std::filesystem::rename(tmpPath, path, error);
+        }
+    } catch (...) {
+        // Plan persistence is diagnostic and must never change query behavior.
+    }
+}
+
+} // namespace
 
 ActiveQuery::ActiveQuery() : interrupted{false} {}
 
@@ -343,7 +416,8 @@ std::unique_ptr<QueryResult> ClientContext::queryNoLock(std::string_view query,
     }
     std::unique_ptr<QueryResult> queryResult;
     QueryResult* lastResult = nullptr;
-    double internalCompilingTime = 0.0, internalExecutionTime = 0.0;
+    double internalCompilingTime = 0.0, internalPlanningTime = 0.0,
+           internalExecutionTime = 0.0;
     for (const auto& statement : parsedStatements) {
         auto preparedStatement = prepareNoLock(statement, false /*shouldCommitNewTransaction*/);
         auto currentQueryResult = executeNoLock(preparedStatement.get(), queryID);
@@ -360,10 +434,12 @@ std::unique_ptr<QueryResult> ClientContext::queryNoLock(std::string_view query,
             // The result of internal statements should be invisible to end users. Skip chaining the
             // result of internal statements to the final result to end users.
             internalCompilingTime += currentQuerySummary->getCompilingTime();
+            internalPlanningTime += currentQuerySummary->getPlanningTime();
             internalExecutionTime += currentQuerySummary->getExecutionTime();
             continue;
         }
         currentQuerySummary->incrementCompilingTime(internalCompilingTime);
+        currentQuerySummary->incrementPlanningTime(internalPlanningTime);
         currentQuerySummary->incrementExecutionTime(internalExecutionTime);
         if (!lastResult) {
             // first result of the query
@@ -487,7 +563,12 @@ std::unique_ptr<PreparedStatement> ClientContext::prepareNoLock(
                     boundStatement->getStatementResult()->copy());
                 // planning
                 auto planner = Planner(this);
+                auto planningTimer = TimeMetric(true /* enable */);
+                planningTimer.start();
                 auto bestPlan = planner.getBestPlan(*boundStatement);
+                planningTimer.stop();
+                preparedStatement->preparedSummary.planningTime =
+                    planningTimer.getElapsedTimeMS();
                 // optimizing
                 optimizer::Optimizer::optimize(bestPlan.get(), this,
                     planner.getCardinalityEstimator());
@@ -504,6 +585,10 @@ std::unique_ptr<PreparedStatement> ClientContext::prepareNoLock(
     prepareTimer.stop();
     preparedStatement->preparedSummary.compilingTime =
         preparedStatement->parsedStatement->getParsingTime() + prepareTimer.getElapsedTimeMS();
+    persistPrepareTiming(preparedStatement->preparedSummary, preparedStatement->isSuccess());
+    if (preparedStatement->isSuccess()) {
+        persistPreparedPlan(preparedStatement->logicalPlan.get());
+    }
     return preparedStatement;
 }
 
@@ -516,7 +601,6 @@ std::unique_ptr<QueryResult> ClientContext::executeNoLock(PreparedStatement* pre
     this->resetActiveQuery();
     this->startTimer();
     auto executingTimer = TimeMetric(true /* enable */);
-    executingTimer.start();
     std::shared_ptr<FactorizedTable> resultFT;
     std::unique_ptr<QueryResult> queryResult;
     try {
@@ -528,13 +612,20 @@ std::unique_ptr<QueryResult> ClientContext::executeNoLock(PreparedStatement* pre
                 if (!queryID) {
                     queryID = localDatabase->getNextQueryID();
                 }
+                auto mappingTimer = TimeMetric(true /* enable */);
+                mappingTimer.start();
                 const auto executionContext =
                     std::make_unique<ExecutionContext>(profiler.get(), this, *queryID);
                 auto mapper = PlanMapper(executionContext.get());
                 const auto physicalPlan =
                     mapper.mapLogicalPlanToPhysical(preparedStatement->logicalPlan.get(),
                         preparedStatement->statementResult->getColumns());
+                mappingTimer.stop();
+                preparedStatement->preparedSummary.compilingTime +=
+                    mappingTimer.getElapsedTimeMS();
+                persistPrepareTiming(preparedStatement->preparedSummary, true /* success */);
                 queryResult = std::make_unique<QueryResult>(preparedStatement->preparedSummary);
+                executingTimer.start();
                 if (preparedStatement->isTransactionStatement()) {
                     resultFT = localDatabase->queryProcessor->execute(physicalPlan.get(),
                         executionContext.get());

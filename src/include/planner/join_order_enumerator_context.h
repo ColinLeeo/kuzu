@@ -26,9 +26,9 @@ public:
         const binder::SubqueryGraph& subqueryGraph) const {
         return subPlansTable->getSubgraphPlans(subqueryGraph);
     }
-    inline void addPlan(const binder::SubqueryGraph& subqueryGraph,
+    inline SubplanAddResult addPlan(const binder::SubqueryGraph& subqueryGraph,
         std::unique_ptr<LogicalPlan> plan) {
-        subPlansTable->addPlan(subqueryGraph, std::move(plan));
+        return subPlansTable->addPlan(subqueryGraph, std::move(plan));
     }
 
     inline binder::SubqueryGraph getEmptySubqueryGraph() const {

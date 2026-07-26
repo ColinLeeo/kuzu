@@ -14,6 +14,12 @@ def test_get_compiling_time(conn_db_readonly: ConnDB) -> None:
     conn, db = conn_db_readonly
     result = conn.execute("MATCH (a:person) WHERE a.ID = 0 RETURN a")
     assert result.get_compiling_time() > 0
+
+
+def test_get_planning_time(conn_db_readonly: ConnDB) -> None:
+    conn, db = conn_db_readonly
+    result = conn.execute("MATCH (a:person) RETURN a.fName")
+    assert 0 <= result.get_planning_time() <= result.get_compiling_time()
     result.close()
 
 

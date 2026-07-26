@@ -1,13 +1,20 @@
 #include <cmath>
+#include <fstream>
+#include <limits>
 
 #include "binder/expression_visitor.h"
 #include "common/enums/join_type.h"
 #include "common/enums/rel_direction.h"
+#include "common/exception/runtime.h"
 #include "common/utils.h"
+#include "json.hpp"
 #include "main/client_context.h"
+#include "planner/join_order/cardinality_hijack.h"
 #include "planner/join_order/cost_model.h"
+#include "planner/join_order/join_order_util.h"
 #include "planner/join_order/join_plan_solver.h"
 #include "planner/join_order/join_tree_constructor.h"
+#include "planner/operator/logical_plan_util.h"
 #include "planner/operator/scan/logical_scan_node_table.h"
 #include "planner/planner.h"
 
@@ -16,6 +23,150 @@ using namespace kuzu::common;
 
 namespace kuzu {
 namespace planner {
+
+static nlohmann::json subqueryGraphToJson(const SubqueryGraph& subqueryGraph) {
+    nlohmann::json nodes = nlohmann::json::array();
+    auto& queryGraph = subqueryGraph.queryGraph;
+    for (auto i = 0u; i < queryGraph.getNumQueryNodes(); i++) {
+        if (!subqueryGraph.queryNodesSelector[i]) {
+            continue;
+        }
+        auto node = queryGraph.getQueryNode(i);
+        nodes.push_back({{"var", node->getVariableName()}});
+    }
+    nlohmann::json edges = nlohmann::json::array();
+    for (auto i = 0u; i < queryGraph.getNumQueryRels(); i++) {
+        if (!subqueryGraph.queryRelsSelector[i]) {
+            continue;
+        }
+        auto rel = queryGraph.getQueryRel(i);
+        edges.push_back({{"var", rel->getVariableName()},
+            {"endpoint", rel->getSrcNode()->getVariableName() + "->" +
+                             rel->getDstNode()->getVariableName()}});
+    }
+    return {{"nodes", std::move(nodes)}, {"edges", std::move(edges)}};
+}
+
+static nlohmann::json joinNodeIDsToJson(const expression_vector& joinNodeIDs) {
+    nlohmann::json result = nlohmann::json::array();
+    for (auto& joinNodeID : joinNodeIDs) {
+        result.push_back(joinNodeID->getUniqueName());
+    }
+    return result;
+}
+
+void Planner::openDPPlanTrace() {
+    if (dpPlanTraceLogDir.empty()) {
+        return;
+    }
+    if (dpPlanTraceFile.is_open()) {
+        dpPlanTraceFile.close();
+    }
+    dpPlanTraceEventSeq = 0;
+    auto path =
+        dpPlanTraceLogDir + "/dp_plan_trace_" + std::to_string(dpPlanTraceFileSeq++) + ".jsonl";
+    dpPlanTraceFile.open(path);
+}
+
+void Planner::closeDPPlanTrace() {
+    if (dpPlanTraceFile.is_open()) {
+        dpPlanTraceFile.close();
+    }
+}
+
+void Planner::addPlanToContext(const SubqueryGraph& subqueryGraph,
+    std::unique_ptr<LogicalPlan> plan, const std::string& source) {
+    assignSubgraphCardinality(subqueryGraph, *plan);
+    if (!dpPlanTraceFile.is_open()) {
+        context.addPlan(subqueryGraph, std::move(plan));
+        return;
+    }
+    nlohmann::json event;
+    event["event_seq"] = dpPlanTraceEventSeq++;
+    event["event"] = "add_plan";
+    event["source"] = source;
+    event["level"] = subqueryGraph.getTotalNumVariables();
+    event["subgraph"] = subqueryGraphToJson(subqueryGraph);
+    event["candidate_cost"] = plan->getCost();
+    event["candidate_cardinality"] = plan->getCardinality();
+    event["candidate_full_cardinality"] =
+        JoinOrderUtil::getFullyFlatCardinality(plan->getLastOperatorRef());
+    event["candidate_join_encoding"] = LogicalPlanUtil::encodeJoin(*plan);
+    auto result = context.addPlan(subqueryGraph, std::move(plan));
+    event["decision"] = subplanAddDecisionToString(result.decision);
+    event["plan_code"] = result.planCode;
+    event["existing_cost"] = result.existingCost == UINT64_MAX ?
+                                 nlohmann::json(nullptr) :
+                                 nlohmann::json(result.existingCost);
+    event["plan_count_before"] = result.planCountBefore;
+    event["plan_count_after"] = result.planCountAfter;
+    dpPlanTraceFile << event.dump() << "\n";
+}
+
+bool Planner::usesSubgraphCardinality() const {
+    return cardHijacker != nullptr && cardHijacker->hasSubgraphCardinality();
+}
+
+void Planner::assignSubgraphCardinality(const SubqueryGraph& subqueryGraph,
+    LogicalPlan& plan) const {
+    if (!usesSubgraphCardinality()) {
+        return;
+    }
+    auto cardinality = cardHijacker->lookupSubgraphCardinality(subqueryGraph);
+    if (cardinality.has_value()) {
+        plan.getLastOperator()->setCardinality(JoinOrderUtil::getFactorizedCardinality(
+            cardinality.value(), plan.getLastOperatorRef()));
+    } else {
+        throw RuntimeException("Missing full cardinality for subgraph: " +
+                               subqueryGraphToJson(subqueryGraph).dump());
+    }
+}
+
+void Planner::validateSubgraphCardinalityScope(const QueryGraph& queryGraph,
+    const QueryGraphPlanningInfo& info) const {
+    if (!usesSubgraphCardinality()) {
+        return;
+    }
+    if (info.subqueryType != SubqueryPlanningType::NONE || info.hint != nullptr) {
+        throw RuntimeException("KUZU_SUBGRAPH_CARDINALITY_FILE supports only uncorrelated MATCH "
+                               "queries without join hints.");
+    }
+    for (auto& rel : queryGraph.getQueryRels()) {
+        if (rel->getRelType() != QueryRelType::NON_RECURSIVE) {
+            throw RuntimeException("KUZU_SUBGRAPH_CARDINALITY_FILE does not support recursive "
+                                   "relationship patterns.");
+        }
+    }
+}
+
+void Planner::recordDPPlanCostPruned(const SubqueryGraph& subqueryGraph, const std::string& source,
+    uint64_t candidateCost, uint64_t maxCost, const LogicalPlan& probePlan,
+    const LogicalPlan& buildPlan, const expression_vector& joinNodeIDs) {
+    if (!dpPlanTraceFile.is_open()) {
+        return;
+    }
+    nlohmann::json event;
+    event["event_seq"] = dpPlanTraceEventSeq++;
+    event["event"] = "cost_pruned";
+    event["source"] = source;
+    event["decision"] = "rejected_max_cost";
+    event["level"] = subqueryGraph.getTotalNumVariables();
+    event["subgraph"] = subqueryGraphToJson(subqueryGraph);
+    event["candidate_cost"] = candidateCost;
+    event["max_cost"] = maxCost;
+    event["join_node_ids"] = joinNodeIDsToJson(joinNodeIDs);
+    event["probe_cost"] = probePlan.getCost();
+    event["probe_cardinality"] = probePlan.getCardinality();
+    event["probe_full_cardinality"] =
+        JoinOrderUtil::getFullyFlatCardinality(probePlan.getLastOperatorRef());
+    event["probe_join_encoding"] = LogicalPlanUtil::encodeJoin(const_cast<LogicalPlan&>(probePlan));
+    event["build_cost"] = buildPlan.getCost();
+    event["build_cardinality"] = buildPlan.getCardinality();
+    event["build_full_cardinality"] =
+        JoinOrderUtil::getFullyFlatCardinality(buildPlan.getLastOperatorRef());
+    event["build_join_encoding"] = LogicalPlanUtil::encodeJoin(const_cast<LogicalPlan&>(buildPlan));
+    dpPlanTraceFile << event.dump() << "\n";
+}
 
 std::unique_ptr<LogicalPlan> Planner::planQueryGraphCollection(
     const QueryGraphCollection& queryGraphCollection, const QueryGraphPlanningInfo& info) {
@@ -46,6 +197,10 @@ static int32_t getConnectedQueryGraphIdx(const QueryGraphCollection& queryGraphC
 std::vector<std::unique_ptr<LogicalPlan>> Planner::enumerateQueryGraphCollection(
     const QueryGraphCollection& queryGraphCollection, const QueryGraphPlanningInfo& info) {
     KU_ASSERT(queryGraphCollection.getNumQueryGraphs() > 0);
+    if (usesSubgraphCardinality() && queryGraphCollection.getNumQueryGraphs() != 1) {
+        throw RuntimeException(
+            "KUZU_SUBGRAPH_CARDINALITY_FILE requires one connected query graph.");
+    }
     auto& corrExprs = info.corrExprs;
     int32_t queryGraphIdxToPlanExpressionsScan = -1;
     if (info.subqueryType == SubqueryPlanningType::CORRELATED) {
@@ -132,6 +287,7 @@ std::vector<std::unique_ptr<LogicalPlan>> Planner::enumerateQueryGraphCollection
 
 std::vector<std::unique_ptr<LogicalPlan>> Planner::enumerateQueryGraph(const QueryGraph& queryGraph,
     const QueryGraphPlanningInfo& info) {
+    validateSubgraphCardinalityScope(queryGraph, info);
     context.init(&queryGraph, info.predicates);
     cardinalityEstimator.initNodeIDDom(clientContext->getTransaction(), queryGraph);
     if (info.hint != nullptr) {
@@ -144,19 +300,81 @@ std::vector<std::unique_ptr<LogicalPlan>> Planner::enumerateQueryGraph(const Que
         cardinalityEstimator.clearPerQueryGraphStats();
         return result;
     }
+    openDPPlanTrace();
     planBaseTableScans(info);
+    applyCardinalityOverrides(context.currentLevel); // level 1: base node scans
     context.currentLevel++;
     while (context.currentLevel < context.maxLevel) {
-        planLevel(context.currentLevel++);
+        planLevel(context.currentLevel);
+        applyCardinalityOverrides(context.currentLevel);
+        context.currentLevel++;
     }
+    collectCardinalityTrace(); // read cardinalities before the final plans are moved out
     auto plans = std::move(context.getPlans(context.getFullyMatchedSubqueryGraph()));
+    dumpPlanCandidates(plans, "query_graph");
     if (queryGraph.isEmpty()) {
         for (auto& plan : plans) {
             appendEmptyResult(*plan);
         }
     }
+    closeDPPlanTrace();
     cardinalityEstimator.clearPerQueryGraphStats();
     return plans;
+}
+
+void Planner::applyCardinalityOverrides(uint32_t level) {
+    if (cardHijacker == nullptr || !cardHijacker->hasOverride()) {
+        return;
+    }
+    for (auto& subgraph : context.subPlansTable->getSubqueryGraphs(level)) {
+        auto card = cardHijacker->lookupOverride(subgraph);
+        if (!card.has_value()) {
+            continue;
+        }
+        // Force the external cardinality onto every candidate plan of this subgraph so that
+        // it flows into the cost model of the larger subgraphs that consume it.
+        for (auto& plan : context.getPlans(subgraph)) {
+            plan->getLastOperator()->setCardinality(card.value());
+        }
+    }
+}
+
+void Planner::collectCardinalityTrace() {
+    if (cardHijacker == nullptr || !cardHijacker->hasTrace()) {
+        return;
+    }
+    for (auto level = 1u; level < context.maxLevel; level++) {
+        for (auto& subgraph : context.subPlansTable->getSubqueryGraphs(level)) {
+            auto& plans = context.getPlans(subgraph);
+            if (plans.empty()) {
+                continue;
+            }
+            auto minCard = std::numeric_limits<cardinality_t>::max();
+            cardinality_t maxCard = 0;
+            auto minFullCard = std::numeric_limits<cardinality_t>::max();
+            cardinality_t maxFullCard = 0;
+            auto bestCost = std::numeric_limits<uint64_t>::max();
+            cardinality_t chosenCard = plans.front()->getCardinality();
+            cardinality_t chosenFullCard =
+                JoinOrderUtil::getFullyFlatCardinality(plans.front()->getLastOperatorRef());
+            for (auto& plan : plans) {
+                auto card = plan->getCardinality();
+                auto fullCard = JoinOrderUtil::getFullyFlatCardinality(plan->getLastOperatorRef());
+                minCard = std::min(minCard, card);
+                maxCard = std::max(maxCard, card);
+                minFullCard = std::min(minFullCard, fullCard);
+                maxFullCard = std::max(maxFullCard, fullCard);
+                if (plan->getCost() < bestCost) {
+                    bestCost = plan->getCost();
+                    chosenCard = card;
+                    chosenFullCard = fullCard;
+                }
+            }
+            cardHijacker->recordSubgraph(subgraph, level, chosenCard, minCard, maxCard,
+                chosenFullCard, minFullCard, maxFullCard, static_cast<uint32_t>(plans.size()));
+        }
+    }
+    cardHijacker->flushTrace();
 }
 
 void Planner::planLevel(uint32_t level) {
@@ -240,7 +458,7 @@ void Planner::planCorrelatedExpressionsScan(const QueryGraphPlanningInfo& info) 
         context.getWhereExpressions());
     appendFilters(predicates, *plan);
     appendDistinct(corrExprs, *plan);
-    context.addPlan(newSubgraph, std::move(plan));
+    addPlanToContext(newSubgraph, std::move(plan), "correlated_expressions_scan");
 }
 
 void Planner::planNodeScan(uint32_t nodePos) {
@@ -253,7 +471,7 @@ void Planner::planNodeScan(uint32_t nodePos) {
     auto predicates = getNewlyMatchedExprs(context.getEmptySubqueryGraph(), newSubgraph,
         context.getWhereExpressions());
     appendFilters(predicates, *plan);
-    context.addPlan(newSubgraph, std::move(plan));
+    addPlanToContext(newSubgraph, std::move(plan), "node_scan");
 }
 
 void Planner::planNodeIDScan(uint32_t nodePos, const QueryGraphPlanningInfo& info) {
@@ -268,7 +486,7 @@ void Planner::planNodeIDScan(uint32_t nodePos, const QueryGraphPlanningInfo& inf
     cardinalityEstimator.addPerQueryGraphNodeIDDom(*node->getInternalID(), info.corrExprsCard);
 
     appendScanNodeTable(node->getInternalID(), node->getTableIDs(), {}, *plan);
-    context.addPlan(newSubgraph, std::move(plan));
+    addPlanToContext(newSubgraph, std::move(plan), "node_id_scan");
 }
 
 static std::pair<std::shared_ptr<NodeExpression>, std::shared_ptr<NodeExpression>>
@@ -305,7 +523,7 @@ void Planner::planRelScan(uint32_t relPos) {
         appendScanNodeTable(boundNode->getInternalID(), boundNode->getTableIDs(), {}, *plan);
         appendExtend(boundNode, nbrNode, rel, extendDirection, getProperties(*rel), *plan);
         appendFilters(predicates, *plan);
-        context.addPlan(newSubgraph, std::move(plan));
+        addPlanToContext(newSubgraph, std::move(plan), "rel_scan");
     }
 }
 
@@ -475,7 +693,7 @@ void Planner::planWCOJoin(const SubqueryGraph& subgraph,
         for (auto& predicate : predicates) {
             appendFilter(predicate, *leftPlanCopy);
         }
-        context.subPlansTable->addPlan(newSubgraph, std::move(leftPlanCopy));
+        addPlanToContext(newSubgraph, std::move(leftPlanCopy), "wcoj_intersect");
     }
 }
 
@@ -559,7 +777,7 @@ bool Planner::tryPlanINLJoin(const SubqueryGraph& subgraph, const SubqueryGraph&
             auto plan = prevPlan->shallowCopy();
             appendExtend(boundNode, nbrNode, rel, extendDirection, getProperties(*rel), *plan);
             appendFilters(predicates, *plan);
-            context.addPlan(newSubgraph, std::move(plan));
+            addPlanToContext(newSubgraph, std::move(plan), "inl_extend");
             hasAppliedINLJoin = true;
         }
     }
@@ -579,23 +797,37 @@ void Planner::planInnerHashJoin(const SubqueryGraph& subgraph, const SubqueryGra
         getNewlyMatchedExprs(subgraph, otherSubgraph, newSubgraph, context.getWhereExpressions());
     for (auto& leftPlan : context.getPlans(subgraph)) {
         for (auto& rightPlan : context.getPlans(otherSubgraph)) {
-            if (CostModel::computeHashJoinCost(joinNodeIDs, *leftPlan, *rightPlan) < maxCost) {
+            auto hashJoinCost = CostModel::computeHashJoinCost(joinNodeIDs, *leftPlan, *rightPlan);
+            if (hashJoinCost < maxCost || disableHashJoinMaxCostPrune) {
                 auto leftPlanProbeCopy = leftPlan->shallowCopy();
                 auto rightPlanBuildCopy = rightPlan->shallowCopy();
                 appendHashJoin(joinNodeIDs, JoinType::INNER, *leftPlanProbeCopy,
                     *rightPlanBuildCopy, *leftPlanProbeCopy);
                 appendFilters(predicates, *leftPlanProbeCopy);
-                context.addPlan(newSubgraph, std::move(leftPlanProbeCopy));
+                auto source = hashJoinCost < maxCost ? "hash_join" : "hash_join_maxcost_bypassed";
+                addPlanToContext(newSubgraph, std::move(leftPlanProbeCopy), source);
+            } else {
+                recordDPPlanCostPruned(newSubgraph, "hash_join", hashJoinCost, maxCost, *leftPlan,
+                    *rightPlan, joinNodeIDs);
             }
             // flip build and probe side to get another HashJoin plan
-            if (flipPlan &&
-                CostModel::computeHashJoinCost(joinNodeIDs, *rightPlan, *leftPlan) < maxCost) {
+            if (!flipPlan) {
+                continue;
+            }
+            auto flippedHashJoinCost =
+                CostModel::computeHashJoinCost(joinNodeIDs, *rightPlan, *leftPlan);
+            if (flippedHashJoinCost < maxCost || disableHashJoinMaxCostPrune) {
                 auto leftPlanBuildCopy = leftPlan->shallowCopy();
                 auto rightPlanProbeCopy = rightPlan->shallowCopy();
                 appendHashJoin(joinNodeIDs, JoinType::INNER, *rightPlanProbeCopy,
                     *leftPlanBuildCopy, *rightPlanProbeCopy);
                 appendFilters(predicates, *rightPlanProbeCopy);
-                context.addPlan(newSubgraph, std::move(rightPlanProbeCopy));
+                auto source = flippedHashJoinCost < maxCost ? "hash_join_flipped" :
+                                                              "hash_join_flipped_maxcost_bypassed";
+                addPlanToContext(newSubgraph, std::move(rightPlanProbeCopy), source);
+            } else {
+                recordDPPlanCostPruned(newSubgraph, "hash_join_flipped", flippedHashJoinCost,
+                    maxCost, *rightPlan, *leftPlan, joinNodeIDs);
             }
         }
     }

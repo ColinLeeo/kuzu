@@ -1,5 +1,9 @@
 #pragma once
 
+#include <fstream>
+#include <optional>
+#include <string>
+
 #include "binder/bound_statement.h"
 #include "binder/query/query_graph.h"
 #include "common/enums/accumulate_type.h"
@@ -27,6 +31,7 @@ class BoundProjectionBody;
 namespace planner {
 
 struct LogicalInsertInfo;
+class CardinalityHijacker;
 
 enum class SubqueryPlanningType : uint8_t {
     NONE = 0,
@@ -65,6 +70,7 @@ class KUZU_API Planner {
 public:
     explicit Planner(main::ClientContext* clientContext);
     DELETE_COPY_AND_MOVE(Planner);
+    ~Planner();
 
     std::unique_ptr<LogicalPlan> getBestPlan(const binder::BoundStatement& statement);
 
@@ -189,6 +195,32 @@ public:
     void planLevel(uint32_t level);
     void planLevelExactly(uint32_t level);
     void planLevelApproximately(uint32_t level);
+
+    // Experimental cardinality hooks.
+    // KUZU_CARD_OVERRIDE_FILE preserves the legacy raw factorized-cardinality override.
+    void applyCardinalityOverrides(uint32_t level);
+    // KUZU_SUBGRAPH_CARDINALITY_FILE supplies a full C(S). Adapt it to each candidate's
+    // factorized schema before the unchanged Kuzu cost model consumes the plan.
+    bool usesSubgraphCardinality() const;
+    void assignSubgraphCardinality(const binder::SubqueryGraph& subqueryGraph,
+        LogicalPlan& plan) const;
+    // Read every enumerated subgraph's cardinality into the trace, then flush to disk.
+    void collectCardinalityTrace();
+    // Dump retained candidate plans for join-order debugging when KUZU_PLAN_CANDIDATE_LOG_DIR is
+    // set.
+    void dumpPlanCandidates(const std::vector<std::unique_ptr<LogicalPlan>>& plans,
+        const std::string& phase, std::optional<uint64_t> selectedRank = std::nullopt);
+    // Dump every DP candidate keep/replace/reject decision when KUZU_DP_TRACE_LOG_DIR is set.
+    void openDPPlanTrace();
+    void closeDPPlanTrace();
+    void addPlanToContext(const binder::SubqueryGraph& subqueryGraph,
+        std::unique_ptr<LogicalPlan> plan, const std::string& source);
+    void recordDPPlanCostPruned(const binder::SubqueryGraph& subqueryGraph,
+        const std::string& source, uint64_t candidateCost, uint64_t maxCost,
+        const LogicalPlan& probePlan, const LogicalPlan& buildPlan,
+        const binder::expression_vector& joinNodeIDs);
+    void validateSubgraphCardinalityScope(const binder::QueryGraph& queryGraph,
+        const QueryGraphPlanningInfo& info) const;
 
     // Plan worst case optimal join
     void planWCOJoin(uint32_t leftLevel, uint32_t rightLevel);
@@ -362,6 +394,14 @@ private:
     PropertyExprCollection propertyExprCollection;
     CardinalityEstimator cardinalityEstimator;
     JoinOrderEnumeratorContext context;
+    std::unique_ptr<CardinalityHijacker> cardHijacker;
+    std::string planCandidateLogDir;
+    uint64_t planCandidateTraceSeq = 0;
+    std::string dpPlanTraceLogDir;
+    uint64_t dpPlanTraceFileSeq = 0;
+    uint64_t dpPlanTraceEventSeq = 0;
+    std::ofstream dpPlanTraceFile;
+    bool disableHashJoinMaxCostPrune = false;
 };
 
 } // namespace planner

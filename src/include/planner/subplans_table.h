@@ -1,12 +1,33 @@
 #pragma once
 
+#include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "binder/query/query_graph.h"
 #include "planner/operator/logical_plan.h"
 
 namespace kuzu {
 namespace planner {
+
+enum class SubplanAddDecision : uint8_t {
+    ACCEPTED_NEW = 0,
+    REPLACED = 1,
+    REJECTED_HIGHER_COST = 2,
+    REJECTED_PLAN_CAPACITY = 3,
+    REJECTED_SUBGRAPH_CAPACITY = 4,
+};
+
+std::string subplanAddDecisionToString(SubplanAddDecision decision);
+
+struct SubplanAddResult {
+    SubplanAddDecision decision = SubplanAddDecision::ACCEPTED_NEW;
+    std::string planCode;
+    uint64_t inputCost = 0;
+    uint64_t existingCost = UINT64_MAX;
+    uint64_t planCountBefore = 0;
+    uint64_t planCountAfter = 0;
+};
 
 const uint64_t MAX_LEVEL_TO_PLAN_EXACTLY = 7;
 
@@ -27,7 +48,7 @@ public:
 
     inline uint64_t getMaxCost() const { return maxCost; }
 
-    void addPlan(std::unique_ptr<LogicalPlan> plan);
+    SubplanAddResult addPlan(std::unique_ptr<LogicalPlan> plan);
 
     std::vector<std::unique_ptr<LogicalPlan>>& getPlans() { return plans; }
 
@@ -35,6 +56,7 @@ private:
     // To balance computation time, we encode plan by only considering the flat information of the
     // nodes that are involved in current subgraph.
     std::bitset<binder::MAX_NUM_QUERY_VARIABLES> encodePlan(const LogicalPlan& plan);
+    void recomputeMaxCost();
 
 private:
     constexpr static uint32_t MAX_NUM_PLANS = 10;
@@ -43,8 +65,8 @@ private:
     uint64_t maxCost = UINT64_MAX;
     binder::expression_vector nodeIDsToEncode;
     std::vector<std::unique_ptr<LogicalPlan>> plans;
-    std::unordered_map<std::bitset<binder::MAX_NUM_QUERY_VARIABLES>, common::idx_t>
-        encodedPlan2PlanIdx;
+    std::unordered_map<std::bitset<binder::MAX_NUM_QUERY_VARIABLES>, std::vector<common::idx_t>>
+        encodedPlan2PlanIndices;
 };
 
 // A DPLevel is a collection of plans per subgraph. All subgraph should have the same number of
@@ -61,7 +83,8 @@ public:
 
     std::vector<binder::SubqueryGraph> getSubqueryGraphs();
 
-    void addPlan(const binder::SubqueryGraph& subqueryGraph, std::unique_ptr<LogicalPlan> plan);
+    SubplanAddResult addPlan(const binder::SubqueryGraph& subqueryGraph,
+        std::unique_ptr<LogicalPlan> plan);
 
     inline void clear() { subgraph2Plans.clear(); }
 
@@ -85,7 +108,8 @@ public:
 
     std::vector<binder::SubqueryGraph> getSubqueryGraphs(uint32_t level);
 
-    void addPlan(const binder::SubqueryGraph& subqueryGraph, std::unique_ptr<LogicalPlan> plan);
+    SubplanAddResult addPlan(const binder::SubqueryGraph& subqueryGraph,
+        std::unique_ptr<LogicalPlan> plan);
 
     void clear();
 

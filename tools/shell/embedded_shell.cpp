@@ -1079,7 +1079,8 @@ void EmbeddedShell::printExecutionResult(QueryResult& queryResult) const {
         } else {
             printf("(%" PRIu64 " columns)\n", static_cast<uint64_t>(queryResult.getNumColumns()));
         }
-        printf("Time: %.2fms (compiling), %.2fms (executing)\n", querySummary->getCompilingTime(),
+        printf("Time: %.2fms (compiling), %.2fms (planning), %.2fms (executing)\n",
+            querySummary->getCompilingTime(), querySummary->getPlanningTime(),
             querySummary->getExecutionTime());
     }
 }
@@ -1540,7 +1541,8 @@ void EmbeddedShell::printTruncatedExecutionResult(QueryResult& queryResult) cons
             }
             printf(")\n");
         }
-        printf("Time: %.2fms (compiling), %.2fms (executing)\n", querySummary->getCompilingTime(),
+        printf("Time: %.2fms (compiling), %.2fms (planning), %.2fms (executing)\n",
+            querySummary->getCompilingTime(), querySummary->getPlanningTime(),
             querySummary->getExecutionTime());
     }
 }

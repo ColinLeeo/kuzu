@@ -1,6 +1,7 @@
 add_library(kuzu_planner_join_order
         OBJECT
         cardinality_estimator.cpp
+        cardinality_hijack.cpp
         cost_model.cpp
         join_order_util.cpp
         join_plan_solver.cpp

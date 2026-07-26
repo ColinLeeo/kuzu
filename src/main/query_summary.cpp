@@ -11,12 +11,20 @@ double QuerySummary::getCompilingTime() const {
     return preparedSummary.compilingTime;
 }
 
+double QuerySummary::getPlanningTime() const {
+    return preparedSummary.planningTime;
+}
+
 double QuerySummary::getExecutionTime() const {
     return executionTime;
 }
 
 void QuerySummary::incrementCompilingTime(double increment) {
     preparedSummary.compilingTime += increment;
+}
+
+void QuerySummary::incrementPlanningTime(double increment) {
+    preparedSummary.planningTime += increment;
 }
 
 void QuerySummary::incrementExecutionTime(double increment) {
