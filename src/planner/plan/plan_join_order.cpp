@@ -28,12 +28,40 @@ namespace planner {
 static std::vector<std::string> getAppliedPredicateVars(const SubqueryGraph& subqueryGraph,
     const expression_vector& predicates) {
     std::set<std::string> appliedVars;
+    auto& queryGraph = subqueryGraph.queryGraph;
     for (auto& predicate : predicates) {
         auto collector = DependentVarNameCollector();
         collector.visit(predicate);
         auto variables = collector.getVarNames();
-        if (subqueryGraph.containAllVariables(variables)) {
-            appliedVars.insert(variables.begin(), variables.end());
+        if (!subqueryGraph.containAllVariables(variables)) {
+            continue;
+        }
+        for (auto& variable : variables) {
+            auto mapped = false;
+            for (auto i = 0u; i < queryGraph.getNumQueryNodes(); i++) {
+                auto node = queryGraph.getQueryNode(i);
+                if (node->getUniqueName() == variable) {
+                    appliedVars.insert(node->getVariableName());
+                    mapped = true;
+                    break;
+                }
+            }
+            if (mapped) {
+                continue;
+            }
+            for (auto i = 0u; i < queryGraph.getNumQueryRels(); i++) {
+                auto rel = queryGraph.getQueryRel(i);
+                if (rel->getUniqueName() == variable) {
+                    appliedVars.insert(rel->getVariableName());
+                    mapped = true;
+                    break;
+                }
+            }
+            if (!mapped) {
+                throw RuntimeException("External cardinality supports predicates on query graph "
+                                       "variables only. Unmapped variable: " +
+                                       variable);
+            }
         }
     }
     return {appliedVars.begin(), appliedVars.end()};
