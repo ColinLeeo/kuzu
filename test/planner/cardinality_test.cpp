@@ -184,16 +184,26 @@ TEST_F(CardinalityTest, TestPlanCostCopy) {
 }
 
 TEST_F(CardinalityTest, TestExternalCardinalitySignature) {
-    auto edgefulA = planner::CardinalityHijacker::makeSignature(
-        {"a", "b"}, {"person", "person"}, {"e1", "e2"}, {"knows", "likes"});
-    auto edgefulB = planner::CardinalityHijacker::makeSignature(
-        {"b", "c"}, {"person", "comment"}, {"e2", "e1"}, {"likes", "knows"});
+    auto edgefulA = planner::CardinalityHijacker::makeSignature({"a", "b"}, {"person", "person"},
+        {"e1", "e2"}, {"knows", "likes"});
+    auto edgefulB = planner::CardinalityHijacker::makeSignature({"b", "c"}, {"person", "comment"},
+        {"e2", "e1"}, {"likes", "knows"});
     EXPECT_EQ(edgefulA, edgefulB);
 
-    auto singletonA =
-        planner::CardinalityHijacker::makeSignature({"a"}, {"person"}, {}, {});
-    auto singletonB =
-        planner::CardinalityHijacker::makeSignature({"b"}, {"person"}, {}, {});
+    auto predicatedA = planner::CardinalityHijacker::makeSignature({"a", "b"}, {"person", "person"},
+        {"e1", "e2"}, {"knows", "likes"}, {"a"});
+    auto predicatedB = planner::CardinalityHijacker::makeSignature({"b", "c"},
+        {"person", "comment"}, {"e2", "e1"}, {"likes", "knows"}, {"b"});
+    auto predicatedUnordered = planner::CardinalityHijacker::makeSignature({"a", "b"},
+        {"person", "person"}, {"e1", "e2"}, {"knows", "likes"}, {"b", "a", "a"});
+    auto predicatedOrdered = planner::CardinalityHijacker::makeSignature({"a", "b"},
+        {"person", "person"}, {"e1", "e2"}, {"knows", "likes"}, {"a", "b"});
+    EXPECT_NE(edgefulA, predicatedA);
+    EXPECT_NE(predicatedA, predicatedB);
+    EXPECT_EQ(predicatedUnordered, predicatedOrdered);
+
+    auto singletonA = planner::CardinalityHijacker::makeSignature({"a"}, {"person"}, {}, {});
+    auto singletonB = planner::CardinalityHijacker::makeSignature({"b"}, {"person"}, {}, {});
     EXPECT_NE(singletonA, singletonB);
 }
 

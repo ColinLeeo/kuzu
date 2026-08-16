@@ -46,7 +46,7 @@ CardinalityHijacker::CardinalityHijacker(main::ClientContext* context) : context
 
 std::string CardinalityHijacker::makeSignature(const std::vector<std::string>& nodeVars,
     const std::vector<std::string>& nodeLabels, const std::vector<std::string>& edgeVars,
-    const std::vector<std::string>& edgeLabels) {
+    const std::vector<std::string>& edgeLabels, std::vector<std::string> appliedPredicateVars) {
     std::vector<std::string> nodes;
     // An edge set already determines all endpoint nodes in a connected query graph. DP can
     // represent the same edge set with different endpoint node selectors depending on how the
@@ -74,6 +74,15 @@ std::string CardinalityHijacker::makeSignature(const std::vector<std::string>& n
     sig += "|";
     for (auto& e : edges) {
         sig += e;
+        sig += ";";
+    }
+    std::sort(appliedPredicateVars.begin(), appliedPredicateVars.end());
+    appliedPredicateVars.erase(
+        std::unique(appliedPredicateVars.begin(), appliedPredicateVars.end()),
+        appliedPredicateVars.end());
+    sig += "#pred:";
+    for (auto& var : appliedPredicateVars) {
+        sig += var;
         sig += ";";
     }
     return sig;
@@ -136,28 +145,29 @@ std::optional<cardinality_t> CardinalityHijacker::lookupOverride(
 }
 
 std::optional<cardinality_t> CardinalityHijacker::lookupSubgraphCardinality(
-    const SubqueryGraph& subgraph) const {
+    const SubqueryGraph& subgraph, const std::vector<std::string>& appliedPredicateVars) const {
     if (!subgraphCardinalityEnabled) {
         return std::nullopt;
     }
-    auto cardinality = lookupOverride(subgraph);
-    if (!cardinality.has_value() && requireSubgraphCardinalityCoverage) {
-        auto info = describe(subgraph);
-        auto signature =
-            makeSignature(info.nodeVars, info.nodeLabels, info.edgeVars, info.edgeLabels);
+    auto info = describe(subgraph);
+    auto signature = makeSignature(info.nodeVars, info.nodeLabels, info.edgeVars, info.edgeLabels,
+        appliedPredicateVars);
+    auto it = cardinalityMap.find(signature);
+    if (it == cardinalityMap.end() && requireSubgraphCardinalityCoverage) {
         throw RuntimeException(
             "Missing required external cardinality for subgraph signature '" + signature + "'.");
     }
-    return cardinality;
+    return it == cardinalityMap.end() ? std::nullopt : std::optional<cardinality_t>{it->second};
 }
 
 void CardinalityHijacker::recordSubgraph(const SubqueryGraph& subgraph, uint32_t level,
-    cardinality_t cardinality, cardinality_t minCard, cardinality_t maxCard,
-    cardinality_t fullCardinality, cardinality_t minFullCard, cardinality_t maxFullCard,
-    uint32_t planCount) {
+    std::vector<std::string> appliedPredicateVars, cardinality_t cardinality, cardinality_t minCard,
+    cardinality_t maxCard, cardinality_t fullCardinality, cardinality_t minFullCard,
+    cardinality_t maxFullCard, uint32_t planCount) {
     TraceEntry entry;
     entry.level = level;
     entry.info = describe(subgraph);
+    entry.appliedPredicateVars = std::move(appliedPredicateVars);
     entry.cardinality = cardinality;
     entry.minCard = minCard;
     entry.maxCard = maxCard;
@@ -193,8 +203,10 @@ void CardinalityHijacker::loadCardinalities(const std::string& filePath) {
         auto nodeVars = entry.value("node_vars", std::vector<std::string>{});
         auto edgeLabels = entry.value("edges", std::vector<std::string>{});
         auto edgeVars = entry.value("edge_vars", std::vector<std::string>{});
+        auto appliedPredicateVars =
+            entry.value("applied_predicate_vars", std::vector<std::string>{});
         auto card = entry[valueName].get<cardinality_t>();
-        auto sig = makeSignature(nodeVars, nodeLabels, edgeVars, edgeLabels);
+        auto sig = makeSignature(nodeVars, nodeLabels, edgeVars, edgeLabels, appliedPredicateVars);
         // Clamp to >=1, mirroring the built-in estimator's atLeastOne(). An
         // override of 0 (e.g. miniGU estimating an empty predicated subgraph)
         // would otherwise break the planner on cyclic/intersect patterns.
@@ -229,6 +241,7 @@ void CardinalityHijacker::flushTrace() {
         nlohmann::json sg;
         sg["nodes"] = nodes;
         sg["edges"] = edges;
+        sg["applied_predicate_vars"] = e.appliedPredicateVars;
         sg["cardinality"] = e.cardinality;
         sg["cardinality_min"] = e.minCard;
         sg["cardinality_max"] = e.maxCard;

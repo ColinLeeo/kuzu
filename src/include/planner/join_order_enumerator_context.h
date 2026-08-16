@@ -17,7 +17,9 @@ public:
 
     void init(const binder::QueryGraph* queryGraph, const binder::expression_vector& predicates);
 
-    inline binder::expression_vector getWhereExpressions() { return whereExpressionsSplitOnAND; }
+    inline const binder::expression_vector& getWhereExpressions() const {
+        return whereExpressionsSplitOnAND;
+    }
 
     inline bool containPlans(const binder::SubqueryGraph& subqueryGraph) const {
         return subPlansTable->containSubgraphPlans(subqueryGraph);

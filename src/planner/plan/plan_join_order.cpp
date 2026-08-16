@@ -1,6 +1,7 @@
 #include <cmath>
 #include <fstream>
 #include <limits>
+#include <set>
 
 #include "binder/expression_visitor.h"
 #include "common/enums/join_type.h"
@@ -24,7 +25,22 @@ using namespace kuzu::common;
 namespace kuzu {
 namespace planner {
 
-static nlohmann::json subqueryGraphToJson(const SubqueryGraph& subqueryGraph) {
+static std::vector<std::string> getAppliedPredicateVars(const SubqueryGraph& subqueryGraph,
+    const expression_vector& predicates) {
+    std::set<std::string> appliedVars;
+    for (auto& predicate : predicates) {
+        auto collector = DependentVarNameCollector();
+        collector.visit(predicate);
+        auto variables = collector.getVarNames();
+        if (subqueryGraph.containAllVariables(variables)) {
+            appliedVars.insert(variables.begin(), variables.end());
+        }
+    }
+    return {appliedVars.begin(), appliedVars.end()};
+}
+
+static nlohmann::json subqueryGraphToJson(const SubqueryGraph& subqueryGraph,
+    const std::vector<std::string>& appliedPredicateVars = {}) {
     nlohmann::json nodes = nlohmann::json::array();
     auto& queryGraph = subqueryGraph.queryGraph;
     for (auto i = 0u; i < queryGraph.getNumQueryNodes(); i++) {
@@ -44,7 +60,8 @@ static nlohmann::json subqueryGraphToJson(const SubqueryGraph& subqueryGraph) {
             {"endpoint", rel->getSrcNode()->getVariableName() + "->" +
                              rel->getDstNode()->getVariableName()}});
     }
-    return {{"nodes", std::move(nodes)}, {"edges", std::move(edges)}};
+    return {{"nodes", std::move(nodes)}, {"edges", std::move(edges)},
+        {"applied_predicate_vars", appliedPredicateVars}};
 }
 
 static nlohmann::json joinNodeIDsToJson(const expression_vector& joinNodeIDs) {
@@ -76,6 +93,8 @@ void Planner::closeDPPlanTrace() {
 
 void Planner::addPlanToContext(const SubqueryGraph& subqueryGraph,
     std::unique_ptr<LogicalPlan> plan, const std::string& source) {
+    auto appliedPredicateVars =
+        getAppliedPredicateVars(subqueryGraph, context.getWhereExpressions());
     assignSubgraphCardinality(subqueryGraph, *plan);
     if (!dpPlanTraceFile.is_open()) {
         context.addPlan(subqueryGraph, std::move(plan));
@@ -86,7 +105,7 @@ void Planner::addPlanToContext(const SubqueryGraph& subqueryGraph,
     event["event"] = "add_plan";
     event["source"] = source;
     event["level"] = subqueryGraph.getTotalNumVariables();
-    event["subgraph"] = subqueryGraphToJson(subqueryGraph);
+    event["subgraph"] = subqueryGraphToJson(subqueryGraph, appliedPredicateVars);
     event["candidate_cost"] = plan->getCost();
     event["candidate_cardinality"] = plan->getCardinality();
     event["candidate_full_cardinality"] =
@@ -112,13 +131,15 @@ void Planner::assignSubgraphCardinality(const SubqueryGraph& subqueryGraph,
     if (!usesSubgraphCardinality()) {
         return;
     }
-    auto cardinality = cardHijacker->lookupSubgraphCardinality(subqueryGraph);
+    auto appliedPredicateVars =
+        getAppliedPredicateVars(subqueryGraph, context.getWhereExpressions());
+    auto cardinality = cardHijacker->lookupSubgraphCardinality(subqueryGraph, appliedPredicateVars);
     if (cardinality.has_value()) {
         plan.getLastOperator()->setCardinality(JoinOrderUtil::getFactorizedCardinality(
             cardinality.value(), plan.getLastOperatorRef()));
     } else {
         throw RuntimeException("Missing full cardinality for subgraph: " +
-                               subqueryGraphToJson(subqueryGraph).dump());
+                               subqueryGraphToJson(subqueryGraph, appliedPredicateVars).dump());
     }
 }
 
@@ -151,7 +172,8 @@ void Planner::recordDPPlanCostPruned(const SubqueryGraph& subqueryGraph, const s
     event["source"] = source;
     event["decision"] = "rejected_max_cost";
     event["level"] = subqueryGraph.getTotalNumVariables();
-    event["subgraph"] = subqueryGraphToJson(subqueryGraph);
+    event["subgraph"] = subqueryGraphToJson(subqueryGraph,
+        getAppliedPredicateVars(subqueryGraph, context.getWhereExpressions()));
     event["candidate_cost"] = candidateCost;
     event["max_cost"] = maxCost;
     event["join_node_ids"] = joinNodeIDsToJson(joinNodeIDs);
@@ -370,8 +392,10 @@ void Planner::collectCardinalityTrace() {
                     chosenFullCard = fullCard;
                 }
             }
-            cardHijacker->recordSubgraph(subgraph, level, chosenCard, minCard, maxCard,
-                chosenFullCard, minFullCard, maxFullCard, static_cast<uint32_t>(plans.size()));
+            cardHijacker->recordSubgraph(subgraph, level,
+                getAppliedPredicateVars(subgraph, context.getWhereExpressions()), chosenCard,
+                minCard, maxCard, chosenFullCard, minFullCard, maxFullCard,
+                static_cast<uint32_t>(plans.size()));
         }
     }
     cardHijacker->flushTrace();
