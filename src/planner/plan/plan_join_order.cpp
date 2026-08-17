@@ -858,12 +858,13 @@ void Planner::planInnerHashJoin(const SubqueryGraph& subgraph, const SubqueryGra
     auto predicates =
         getNewlyMatchedExprs(subgraph, otherSubgraph, newSubgraph, context.getWhereExpressions());
     // Intermediate node selectors still influence later factorization choices. Only discount a
-    // removable node scan once the complete query graph has been assembled.
-    auto isFinalSubgraph = newSubgraph == context.getFullyMatchedSubqueryGraph();
+    // removable node scan for a complete single-edge query, whose endpoint scan is redundant.
+    auto isFinalSingleEdgeSubgraph = newSubgraph == context.getFullyMatchedSubqueryGraph() &&
+                                     context.getQueryGraph()->getNumQueryRels() == 1;
     for (auto& leftPlan : context.getPlans(subgraph)) {
         for (auto& rightPlan : context.getPlans(otherSubgraph)) {
             auto hashJoinCost =
-                isFinalSubgraph ?
+                isFinalSingleEdgeSubgraph ?
                     CostModel::computeInnerHashJoinCost(joinNodeIDs, *leftPlan, *rightPlan) :
                     CostModel::computeHashJoinCost(joinNodeIDs, *leftPlan, *rightPlan);
             if (hashJoinCost < maxCost || disableHashJoinMaxCostPrune) {
@@ -871,7 +872,7 @@ void Planner::planInnerHashJoin(const SubqueryGraph& subgraph, const SubqueryGra
                 auto rightPlanBuildCopy = rightPlan->shallowCopy();
                 appendHashJoin(joinNodeIDs, JoinType::INNER, *leftPlanProbeCopy,
                     *rightPlanBuildCopy, *leftPlanProbeCopy);
-                if (isFinalSubgraph) {
+                if (isFinalSingleEdgeSubgraph) {
                     leftPlanProbeCopy->setCost(hashJoinCost);
                 }
                 appendFilters(predicates, *leftPlanProbeCopy);
@@ -886,7 +887,7 @@ void Planner::planInnerHashJoin(const SubqueryGraph& subgraph, const SubqueryGra
                 continue;
             }
             auto flippedHashJoinCost =
-                isFinalSubgraph ?
+                isFinalSingleEdgeSubgraph ?
                     CostModel::computeInnerHashJoinCost(joinNodeIDs, *rightPlan, *leftPlan) :
                     CostModel::computeHashJoinCost(joinNodeIDs, *rightPlan, *leftPlan);
             if (flippedHashJoinCost < maxCost || disableHashJoinMaxCostPrune) {
@@ -894,7 +895,7 @@ void Planner::planInnerHashJoin(const SubqueryGraph& subgraph, const SubqueryGra
                 auto rightPlanProbeCopy = rightPlan->shallowCopy();
                 appendHashJoin(joinNodeIDs, JoinType::INNER, *rightPlanProbeCopy,
                     *leftPlanBuildCopy, *rightPlanProbeCopy);
-                if (isFinalSubgraph) {
+                if (isFinalSingleEdgeSubgraph) {
                     rightPlanProbeCopy->setCost(flippedHashJoinCost);
                 }
                 appendFilters(predicates, *rightPlanProbeCopy);
