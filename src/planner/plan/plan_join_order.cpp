@@ -172,7 +172,7 @@ static LogicalExtend* findUnaryExtend(LogicalOperator* op) {
     return nullptr;
 }
 
-static bool assignExtendedFactorizedCardinality(uint64_t fullCardinality, LogicalPlan& plan) {
+static bool assignExtendedFactorizedCardinality(LogicalPlan& plan) {
     auto extend = findUnaryExtend(plan.getLastOperator().get());
     if (extend == nullptr) {
         return false;
@@ -186,31 +186,7 @@ static bool assignExtendedFactorizedCardinality(uint64_t fullCardinality, Logica
     if (schema->getGroup(nbrGroupPos)->isFlat()) {
         return false;
     }
-    auto factorizedCardinality = std::max<uint64_t>(1, extend->getCardinality());
-    long double otherMultiplier = 1.0;
-    for (auto groupPos = 0u; groupPos < schema->getNumGroups(); ++groupPos) {
-        auto group = schema->getGroup(groupPos);
-        if (groupPos == nbrGroupPos || group->isFlat()) {
-            continue;
-        }
-        auto multiplier = static_cast<long double>(group->getMultiplier());
-        if (!std::isfinite(multiplier) || multiplier <= 0) {
-            return false;
-        }
-        otherMultiplier *= multiplier;
-        if (!std::isfinite(otherMultiplier)) {
-            return false;
-        }
-    }
-    auto targetFullCardinality = std::max<uint64_t>(1, fullCardinality);
-    auto residualMultiplier = static_cast<long double>(targetFullCardinality) /
-                              (static_cast<long double>(factorizedCardinality) * otherMultiplier);
-    auto residualMultiplierDouble = static_cast<double>(residualMultiplier);
-    if (!std::isfinite(residualMultiplierDouble) || residualMultiplierDouble <= 0) {
-        return false;
-    }
-    schema->getGroup(nbrGroupPos)->setMultiplier(residualMultiplierDouble);
-    plan.getLastOperator()->setCardinality(factorizedCardinality);
+    plan.getLastOperator()->setCardinality(std::max<uint64_t>(1, extend->getCardinality()));
     return true;
 }
 
@@ -223,8 +199,8 @@ void Planner::assignSubgraphCardinality(const SubqueryGraph& subqueryGraph,
         getAppliedPredicateVars(subqueryGraph, context.getWhereExpressions());
     auto cardinality = cardHijacker->lookupSubgraphCardinality(subqueryGraph, appliedPredicateVars);
     if (cardinality.has_value()) {
-        auto assignedAsExtend = plan.hasExternalCardinality() &&
-                                assignExtendedFactorizedCardinality(cardinality.value(), plan);
+        auto assignedAsExtend =
+            plan.hasExternalCardinality() && assignExtendedFactorizedCardinality(plan);
         if (!assignedAsExtend) {
             plan.getLastOperator()->setCardinality(JoinOrderUtil::getFactorizedCardinality(
                 cardinality.value(), plan.getLastOperatorRef()));
