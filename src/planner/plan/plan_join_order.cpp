@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <limits>
@@ -15,6 +16,7 @@
 #include "planner/join_order/join_order_util.h"
 #include "planner/join_order/join_plan_solver.h"
 #include "planner/join_order/join_tree_constructor.h"
+#include "planner/operator/extend/logical_extend.h"
 #include "planner/operator/logical_plan_util.h"
 #include "planner/operator/scan/logical_scan_node_table.h"
 #include "planner/planner.h"
@@ -138,6 +140,9 @@ void Planner::addPlanToContext(const SubqueryGraph& subqueryGraph,
     event["candidate_cardinality"] = plan->getCardinality();
     event["candidate_full_cardinality"] =
         JoinOrderUtil::getFullyFlatCardinality(plan->getLastOperatorRef());
+    event["candidate_external_cardinality"] = plan->hasExternalCardinality() ?
+                                                  nlohmann::json(plan->getExternalCardinality()) :
+                                                  nlohmann::json(nullptr);
     event["candidate_join_encoding"] = LogicalPlanUtil::encodeJoin(*plan);
     auto result = context.addPlan(subqueryGraph, std::move(plan));
     event["decision"] = subplanAddDecisionToString(result.decision);
@@ -154,6 +159,61 @@ bool Planner::usesSubgraphCardinality() const {
     return cardHijacker != nullptr && cardHijacker->hasSubgraphCardinality();
 }
 
+static LogicalExtend* findUnaryExtend(LogicalOperator* op) {
+    while (op != nullptr) {
+        if (op->getOperatorType() == LogicalOperatorType::EXTEND) {
+            return &op->cast<LogicalExtend>();
+        }
+        if (op->getNumChildren() != 1) {
+            return nullptr;
+        }
+        op = op->getChild(0).get();
+    }
+    return nullptr;
+}
+
+static bool assignExtendedFactorizedCardinality(uint64_t fullCardinality, LogicalPlan& plan) {
+    auto extend = findUnaryExtend(plan.getLastOperator().get());
+    if (extend == nullptr) {
+        return false;
+    }
+    auto nbrNodeID = extend->getNbrNode()->getInternalID();
+    auto schema = plan.getSchema();
+    if (!schema->isExpressionInScope(*nbrNodeID)) {
+        return false;
+    }
+    auto nbrGroupPos = schema->getGroupPos(*nbrNodeID);
+    if (schema->getGroup(nbrGroupPos)->isFlat()) {
+        return false;
+    }
+    auto factorizedCardinality = std::max<uint64_t>(1, extend->getCardinality());
+    long double otherMultiplier = 1.0;
+    for (auto groupPos = 0u; groupPos < schema->getNumGroups(); ++groupPos) {
+        auto group = schema->getGroup(groupPos);
+        if (groupPos == nbrGroupPos || group->isFlat()) {
+            continue;
+        }
+        auto multiplier = static_cast<long double>(group->getMultiplier());
+        if (!std::isfinite(multiplier) || multiplier <= 0) {
+            return false;
+        }
+        otherMultiplier *= multiplier;
+        if (!std::isfinite(otherMultiplier)) {
+            return false;
+        }
+    }
+    auto targetFullCardinality = std::max<uint64_t>(1, fullCardinality);
+    auto residualMultiplier = static_cast<long double>(targetFullCardinality) /
+                              (static_cast<long double>(factorizedCardinality) * otherMultiplier);
+    auto residualMultiplierDouble = static_cast<double>(residualMultiplier);
+    if (!std::isfinite(residualMultiplierDouble) || residualMultiplierDouble <= 0) {
+        return false;
+    }
+    schema->getGroup(nbrGroupPos)->setMultiplier(residualMultiplierDouble);
+    plan.getLastOperator()->setCardinality(factorizedCardinality);
+    return true;
+}
+
 void Planner::assignSubgraphCardinality(const SubqueryGraph& subqueryGraph,
     LogicalPlan& plan) const {
     if (!usesSubgraphCardinality()) {
@@ -163,8 +223,13 @@ void Planner::assignSubgraphCardinality(const SubqueryGraph& subqueryGraph,
         getAppliedPredicateVars(subqueryGraph, context.getWhereExpressions());
     auto cardinality = cardHijacker->lookupSubgraphCardinality(subqueryGraph, appliedPredicateVars);
     if (cardinality.has_value()) {
-        plan.getLastOperator()->setCardinality(JoinOrderUtil::getFactorizedCardinality(
-            cardinality.value(), plan.getLastOperatorRef()));
+        auto assignedAsExtend = plan.hasExternalCardinality() &&
+                                assignExtendedFactorizedCardinality(cardinality.value(), plan);
+        if (!assignedAsExtend) {
+            plan.getLastOperator()->setCardinality(JoinOrderUtil::getFactorizedCardinality(
+                cardinality.value(), plan.getLastOperatorRef()));
+        }
+        plan.setExternalCardinality(cardinality.value());
     } else {
         throw RuntimeException("Missing full cardinality for subgraph: " +
                                subqueryGraphToJson(subqueryGraph, appliedPredicateVars).dump());
@@ -209,11 +274,17 @@ void Planner::recordDPPlanCostPruned(const SubqueryGraph& subqueryGraph, const s
     event["probe_cardinality"] = probePlan.getCardinality();
     event["probe_full_cardinality"] =
         JoinOrderUtil::getFullyFlatCardinality(probePlan.getLastOperatorRef());
+    event["probe_external_cardinality"] = probePlan.hasExternalCardinality() ?
+                                              nlohmann::json(probePlan.getExternalCardinality()) :
+                                              nlohmann::json(nullptr);
     event["probe_join_encoding"] = LogicalPlanUtil::encodeJoin(const_cast<LogicalPlan&>(probePlan));
     event["build_cost"] = buildPlan.getCost();
     event["build_cardinality"] = buildPlan.getCardinality();
     event["build_full_cardinality"] =
         JoinOrderUtil::getFullyFlatCardinality(buildPlan.getLastOperatorRef());
+    event["build_external_cardinality"] = buildPlan.hasExternalCardinality() ?
+                                              nlohmann::json(buildPlan.getExternalCardinality()) :
+                                              nlohmann::json(nullptr);
     event["build_join_encoding"] = LogicalPlanUtil::encodeJoin(const_cast<LogicalPlan&>(buildPlan));
     dpPlanTraceFile << event.dump() << "\n";
 }

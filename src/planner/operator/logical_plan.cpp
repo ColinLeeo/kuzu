@@ -19,6 +19,7 @@ std::unique_ptr<LogicalPlan> LogicalPlan::shallowCopy() const {
     auto plan = std::make_unique<LogicalPlan>();
     plan->lastOperator = lastOperator; // shallow copy sub-plan
     plan->cost = cost;
+    plan->externalCardinality = externalCardinality;
     return plan;
 }
 
@@ -27,6 +28,7 @@ std::unique_ptr<LogicalPlan> LogicalPlan::deepCopy() const {
     auto plan = std::make_unique<LogicalPlan>();
     plan->lastOperator = lastOperator->copy(); // deep copy sub-plan
     plan->cost = cost;
+    plan->externalCardinality = externalCardinality;
     return plan;
 }
 

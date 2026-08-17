@@ -131,6 +131,9 @@ void Planner::dumpPlanCandidates(const std::vector<std::unique_ptr<LogicalPlan>>
         candidate["cardinality"] = plan.getCardinality();
         candidate["full_cardinality"] =
             JoinOrderUtil::getFullyFlatCardinality(plan.getLastOperatorRef());
+        candidate["external_cardinality"] = plan.hasExternalCardinality() ?
+                                                nlohmann::json(plan.getExternalCardinality()) :
+                                                nlohmann::json(nullptr);
         candidate["join_encoding"] = LogicalPlanUtil::encodeJoin(plan);
         candidate["operator_counts"] = std::move(counts);
         candidate["plan"] = plan.toString();

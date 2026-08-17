@@ -175,12 +175,17 @@ TEST_F(CardinalityTest, TestFullToFactorizedCardinality) {
 TEST_F(CardinalityTest, TestPlanCostCopy) {
     auto plan = getRoot("EXPLAIN LOGICAL MATCH (p:person) RETURN p.ID");
     plan->setCost(123);
+    plan->setExternalCardinality(456);
 
     auto shallowCopy = plan->shallowCopy();
     EXPECT_EQ(123, shallowCopy->getCost());
+    ASSERT_TRUE(shallowCopy->hasExternalCardinality());
+    EXPECT_EQ(456, shallowCopy->getExternalCardinality());
 
     auto deepCopy = plan->deepCopy();
     EXPECT_EQ(123, deepCopy->getCost());
+    ASSERT_TRUE(deepCopy->hasExternalCardinality());
+    EXPECT_EQ(456, deepCopy->getExternalCardinality());
 }
 
 TEST_F(CardinalityTest, TestExternalCardinalitySignature) {

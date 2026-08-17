@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include "logical_operator.h"
 
 namespace kuzu {
@@ -33,6 +35,13 @@ public:
     void setCost(uint64_t cost_) { cost = cost_; }
     uint64_t getCost() const { return cost; }
 
+    void setExternalCardinality(cardinality_t cardinality) { externalCardinality = cardinality; }
+    bool hasExternalCardinality() const { return externalCardinality.has_value(); }
+    cardinality_t getExternalCardinality() const {
+        KU_ASSERT(externalCardinality.has_value());
+        return externalCardinality.value();
+    }
+
     std::string toString() const { return lastOperator->toString(); }
 
     bool isProfile() const;
@@ -45,6 +54,7 @@ public:
 private:
     std::shared_ptr<LogicalOperator> lastOperator;
     uint64_t cost;
+    std::optional<cardinality_t> externalCardinality;
 };
 
 } // namespace planner
