@@ -857,15 +857,23 @@ void Planner::planInnerHashJoin(const SubqueryGraph& subgraph, const SubqueryGra
     }
     auto predicates =
         getNewlyMatchedExprs(subgraph, otherSubgraph, newSubgraph, context.getWhereExpressions());
+    // Intermediate node selectors still influence later factorization choices. Only discount a
+    // removable node scan once the complete query graph has been assembled.
+    auto isFinalSubgraph = newSubgraph == context.getFullyMatchedSubqueryGraph();
     for (auto& leftPlan : context.getPlans(subgraph)) {
         for (auto& rightPlan : context.getPlans(otherSubgraph)) {
             auto hashJoinCost =
-                CostModel::computeInnerHashJoinCost(joinNodeIDs, *leftPlan, *rightPlan);
+                isFinalSubgraph ?
+                    CostModel::computeInnerHashJoinCost(joinNodeIDs, *leftPlan, *rightPlan) :
+                    CostModel::computeHashJoinCost(joinNodeIDs, *leftPlan, *rightPlan);
             if (hashJoinCost < maxCost || disableHashJoinMaxCostPrune) {
                 auto leftPlanProbeCopy = leftPlan->shallowCopy();
                 auto rightPlanBuildCopy = rightPlan->shallowCopy();
                 appendHashJoin(joinNodeIDs, JoinType::INNER, *leftPlanProbeCopy,
                     *rightPlanBuildCopy, *leftPlanProbeCopy);
+                if (isFinalSubgraph) {
+                    leftPlanProbeCopy->setCost(hashJoinCost);
+                }
                 appendFilters(predicates, *leftPlanProbeCopy);
                 auto source = hashJoinCost < maxCost ? "hash_join" : "hash_join_maxcost_bypassed";
                 addPlanToContext(newSubgraph, std::move(leftPlanProbeCopy), source);
@@ -878,12 +886,17 @@ void Planner::planInnerHashJoin(const SubqueryGraph& subgraph, const SubqueryGra
                 continue;
             }
             auto flippedHashJoinCost =
-                CostModel::computeInnerHashJoinCost(joinNodeIDs, *rightPlan, *leftPlan);
+                isFinalSubgraph ?
+                    CostModel::computeInnerHashJoinCost(joinNodeIDs, *rightPlan, *leftPlan) :
+                    CostModel::computeHashJoinCost(joinNodeIDs, *rightPlan, *leftPlan);
             if (flippedHashJoinCost < maxCost || disableHashJoinMaxCostPrune) {
                 auto leftPlanBuildCopy = leftPlan->shallowCopy();
                 auto rightPlanProbeCopy = rightPlan->shallowCopy();
                 appendHashJoin(joinNodeIDs, JoinType::INNER, *rightPlanProbeCopy,
                     *leftPlanBuildCopy, *rightPlanProbeCopy);
+                if (isFinalSubgraph) {
+                    rightPlanProbeCopy->setCost(flippedHashJoinCost);
+                }
                 appendFilters(predicates, *rightPlanProbeCopy);
                 auto source = flippedHashJoinCost < maxCost ? "hash_join_flipped" :
                                                               "hash_join_flipped_maxcost_bypassed";

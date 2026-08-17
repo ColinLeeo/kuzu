@@ -44,10 +44,7 @@ void Planner::appendHashJoin(const std::vector<expression_pair>& joinConditions,
     // Update cost
     hashJoin->setCardinality(cardinalityEstimator.estimateHashJoin(joinConditions,
         probePlan.getLastOperatorRef(), buildPlan.getLastOperatorRef()));
-    auto cost = joinType == JoinType::INNER ?
-                    CostModel::computeInnerHashJoinCost(joinConditions, probePlan, buildPlan) :
-                    CostModel::computeHashJoinCost(joinConditions, probePlan, buildPlan);
-    resultPlan.setCost(cost);
+    resultPlan.setCost(CostModel::computeHashJoinCost(joinConditions, probePlan, buildPlan));
     resultPlan.setLastOperator(std::move(hashJoin));
 }
 
