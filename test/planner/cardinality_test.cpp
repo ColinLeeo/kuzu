@@ -1,5 +1,6 @@
 #include "graph_test/graph_test.h"
 #include "planner/join_order/cardinality_hijack.h"
+#include "planner/join_order/cost_model.h"
 #include "planner/join_order/join_order_util.h"
 #include "planner/operator/logical_plan_util.h"
 #include "test_runner/test_runner.h"
@@ -25,6 +26,13 @@ public:
             return {parent, op};
         }
         return getSource(op->getChild(0).get(), op);
+    }
+    std::shared_ptr<planner::LogicalOperator> getSource(
+        std::shared_ptr<planner::LogicalOperator> op) {
+        if (op->getNumChildren() == 0) {
+            return op;
+        }
+        return getSource(op->getChild(0));
     }
     planner::LogicalOperator* getOpWithType(planner::LogicalOperator* op,
         planner::LogicalOperatorType type) {
@@ -186,6 +194,18 @@ TEST_F(CardinalityTest, TestPlanCostCopy) {
     EXPECT_EQ(123, deepCopy->getCost());
     ASSERT_TRUE(deepCopy->hasExternalCardinality());
     EXPECT_EQ(456, deepCopy->getExternalCardinality());
+}
+
+TEST_F(CardinalityTest, TestRemovableNodeScanJoinCost) {
+    auto probe = getRoot("EXPLAIN LOGICAL MATCH (p:person) RETURN p.ID");
+    probe->setCost(123);
+
+    auto buildRoot = getRoot("EXPLAIN LOGICAL MATCH (o:organisation) RETURN o.ID");
+    auto build = planner::LogicalPlan();
+    build.setLastOperator(getSource(buildRoot->getLastOperator()));
+
+    auto joinNodeIDs = binder::expression_vector{};
+    EXPECT_EQ(123, planner::CostModel::computeInnerHashJoinCost(joinNodeIDs, *probe, build));
 }
 
 TEST_F(CardinalityTest, TestExternalCardinalitySignature) {

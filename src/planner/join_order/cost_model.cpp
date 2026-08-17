@@ -3,6 +3,7 @@
 #include "common/constants.h"
 #include "planner/join_order/join_order_util.h"
 #include "planner/operator/logical_hash_join.h"
+#include "planner/operator/scan/logical_scan_node_table.h"
 
 using namespace kuzu::common;
 
@@ -27,6 +28,31 @@ uint64_t CostModel::computeHashJoinCost(const binder::expression_vector& joinNod
     cost += PlannerKnobs::BUILD_PENALTY *
             JoinOrderUtil::getJoinKeysFlatCardinality(joinNodeIDs, build.getLastOperatorRef());
     return cost;
+}
+
+static bool isRemovableNodeScan(const LogicalPlan& plan) {
+    auto op = plan.getLastOperator();
+    if (op->getOperatorType() != LogicalOperatorType::SCAN_NODE_TABLE) {
+        return false;
+    }
+    return op->constCast<LogicalScanNodeTable>().getProperties().empty();
+}
+
+uint64_t CostModel::computeInnerHashJoinCost(
+    const std::vector<binder::expression_pair>& joinConditions, const LogicalPlan& probe,
+    const LogicalPlan& build) {
+    return computeInnerHashJoinCost(LogicalHashJoin::getJoinNodeIDs(joinConditions), probe, build);
+}
+
+uint64_t CostModel::computeInnerHashJoinCost(const binder::expression_vector& joinNodeIDs,
+    const LogicalPlan& probe, const LogicalPlan& build) {
+    if (isRemovableNodeScan(build)) {
+        return probe.getCost();
+    }
+    if (isRemovableNodeScan(probe)) {
+        return build.getCost();
+    }
+    return computeHashJoinCost(joinNodeIDs, probe, build);
 }
 
 uint64_t CostModel::computeMarkJoinCost(const std::vector<binder::expression_pair>& joinConditions,
