@@ -169,6 +169,11 @@ void Planner::assignSubgraphCardinality(const SubqueryGraph& subqueryGraph,
         plan.getLastOperator()->setCardinality(JoinOrderUtil::getFactorizedCardinality(
             cardinality.value(), plan.getLastOperatorRef()));
         plan.setExternalCardinality(cardinality.value());
+    } else if (cardHijacker->allowsSubgraphCardinalityDiscoveryFallback()) {
+        // Discovery is an explicit EXPLAIN-only workflow: retain the native estimate for a
+        // missing state so planning can continue and the trace can expose the complete set of
+        // signatures requested under the currently supplied external cardinalities.
+        return;
     } else {
         throw RuntimeException("Missing full cardinality for subgraph: " +
                                subqueryGraphToJson(subqueryGraph, appliedPredicateVars).dump());
