@@ -36,12 +36,26 @@ CardinalityHijacker::CardinalityHijacker(main::ClientContext* context) : context
     }
     requireSubgraphCardinalityCoverage =
         main::ClientContext::getEnvVariable("KUZU_REQUIRE_SUBGRAPH_CARDINALITY_COVERAGE") == "1";
+    discoverSubgraphCardinalityCoverage =
+        main::ClientContext::getEnvVariable("KUZU_DISCOVER_SUBGRAPH_CARDINALITY_COVERAGE") == "1";
     if (requireSubgraphCardinalityCoverage && !subgraphCardinalityEnabled) {
         throw RuntimeException("KUZU_REQUIRE_SUBGRAPH_CARDINALITY_COVERAGE requires "
                                "KUZU_SUBGRAPH_CARDINALITY_FILE.");
     }
     logDir = main::ClientContext::getEnvVariable("KUZU_CARD_LOG_DIR");
     traceEnabled = !logDir.empty();
+    if (discoverSubgraphCardinalityCoverage && !subgraphCardinalityEnabled) {
+        throw RuntimeException("KUZU_DISCOVER_SUBGRAPH_CARDINALITY_COVERAGE requires "
+                               "KUZU_SUBGRAPH_CARDINALITY_FILE.");
+    }
+    if (discoverSubgraphCardinalityCoverage && !traceEnabled) {
+        throw RuntimeException("KUZU_DISCOVER_SUBGRAPH_CARDINALITY_COVERAGE requires "
+                               "KUZU_CARD_LOG_DIR.");
+    }
+    if (discoverSubgraphCardinalityCoverage && requireSubgraphCardinalityCoverage) {
+        throw RuntimeException("KUZU_DISCOVER_SUBGRAPH_CARDINALITY_COVERAGE cannot be combined "
+                               "with KUZU_REQUIRE_SUBGRAPH_CARDINALITY_COVERAGE.");
+    }
 }
 
 std::string CardinalityHijacker::makeSignature(const std::vector<std::string>& nodeVars,

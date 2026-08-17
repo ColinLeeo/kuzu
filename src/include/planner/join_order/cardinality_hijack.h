@@ -17,7 +17,7 @@ struct SubqueryGraph;
 
 namespace planner {
 
-// Experimental hook for cardinality-estimation research. Controlled by three env vars:
+// Experimental hook for cardinality-estimation research. Controlled by these env vars:
 //   * KUZU_CARD_OVERRIDE_FILE - if set, load a JSON file of externally-computed
 //     cardinalities and force them onto the matching DP subgraphs, so an external
 //     estimator drives Kuzu's join-order search instead of the built-in estimator.
@@ -29,6 +29,10 @@ namespace planner {
 //     unchanged cost model, pruning, and SIP logic.
 //   * KUZU_REQUIRE_SUBGRAPH_CARDINALITY_COVERAGE - when set to 1, fail planning if a DP subgraph
 //     is absent from KUZU_SUBGRAPH_CARDINALITY_FILE instead of falling back to the native estimate.
+//   * KUZU_DISCOVER_SUBGRAPH_CARDINALITY_COVERAGE - when set to 1, permit missing entries to retain
+//     their native estimate so an EXPLAIN trace can discover the closure of states requested under
+//     the supplied external cardinalities. This explicit discovery-only mode requires both a
+//     subgraph-cardinality file and a trace directory, and cannot be combined with strict coverage.
 // Both paths use the SAME subgraph signature (makeSignature), so a value dumped by the
 // trace can be matched back on override. See kuzu_experiment_manual.md.
 class CardinalityHijacker {
@@ -38,6 +42,9 @@ public:
     bool hasOverride() const { return overrideEnabled; }
     bool hasSubgraphCardinality() const { return subgraphCardinalityEnabled; }
     bool hasTrace() const { return traceEnabled; }
+    bool allowsSubgraphCardinalityDiscoveryFallback() const {
+        return discoverSubgraphCardinalityCoverage;
+    }
 
     // Returns the cardinality for `subgraph`, or nullopt on miss.
     std::optional<common::cardinality_t> lookupOverride(
@@ -97,6 +104,7 @@ private:
     bool overrideEnabled = false;
     bool subgraphCardinalityEnabled = false;
     bool requireSubgraphCardinalityCoverage = false;
+    bool discoverSubgraphCardinalityCoverage = false;
     bool traceEnabled = false;
     std::string logDir;
     uint64_t traceFileSeq = 0;
