@@ -200,7 +200,7 @@ TEST_F(CardinalityTest, TestRemovableNodeScanJoinCost) {
     auto probe = getRoot("EXPLAIN LOGICAL MATCH (p:person) RETURN p.ID");
     probe->setCost(123);
 
-    auto buildRoot = getRoot("EXPLAIN LOGICAL MATCH (o:organisation) RETURN o.ID");
+    auto buildRoot = getRoot("EXPLAIN LOGICAL MATCH (o:organisation) RETURN count(*)");
     auto build = planner::LogicalPlan();
     build.setLastOperator(getSource(buildRoot->getLastOperator()));
 
