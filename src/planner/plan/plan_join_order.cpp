@@ -210,6 +210,7 @@ void Planner::assignSubgraphCardinality(const SubqueryGraph& subqueryGraph,
         // Discovery is an explicit EXPLAIN-only workflow: retain the native estimate for a
         // missing state so planning can continue and the trace can expose the complete set of
         // signatures requested under the currently supplied external cardinalities.
+        cardHijacker->recordMissingSubgraphCardinality(subqueryGraph, appliedPredicateVars);
         return;
     } else {
         throw RuntimeException("Missing full cardinality for subgraph: " +

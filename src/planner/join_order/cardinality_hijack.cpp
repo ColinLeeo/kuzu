@@ -174,6 +174,25 @@ std::optional<cardinality_t> CardinalityHijacker::lookupSubgraphCardinality(
     return it == cardinalityMap.end() ? std::nullopt : std::optional<cardinality_t>{it->second};
 }
 
+void CardinalityHijacker::recordMissingSubgraphCardinality(const SubqueryGraph& subgraph,
+    const std::vector<std::string>& appliedPredicateVars) {
+    if (!discoverSubgraphCardinalityCoverage) {
+        return;
+    }
+    auto info = describe(subgraph);
+    auto signature = makeSignature(info.nodeVars, info.nodeLabels, info.edgeVars, info.edgeLabels,
+        appliedPredicateVars);
+    if (!missingSubgraphSignatures.insert(signature).second) {
+        return;
+    }
+    TraceEntry entry;
+    entry.level = subgraph.getTotalNumVariables();
+    entry.info = std::move(info);
+    entry.appliedPredicateVars = appliedPredicateVars;
+    entry.missingExternalCardinality = true;
+    traceEntries.push_back(std::move(entry));
+}
+
 void CardinalityHijacker::recordSubgraph(const SubqueryGraph& subgraph, uint32_t level,
     std::vector<std::string> appliedPredicateVars, cardinality_t cardinality, cardinality_t minCard,
     cardinality_t maxCard, cardinality_t fullCardinality, cardinality_t minFullCard,
@@ -239,6 +258,7 @@ void CardinalityHijacker::loadCardinalities(const std::string& filePath) {
 void CardinalityHijacker::flushTrace() {
     if (!traceEnabled || traceEntries.empty()) {
         traceEntries.clear();
+        missingSubgraphSignatures.clear();
         return;
     }
     std::map<uint32_t, nlohmann::json> levels; // ordered by level for stable output
@@ -263,6 +283,7 @@ void CardinalityHijacker::flushTrace() {
         sg["full_cardinality_min"] = e.minFullCard;
         sg["full_cardinality_max"] = e.maxFullCard;
         sg["plan_count"] = e.planCount;
+        sg["external_cardinality_missing"] = e.missingExternalCardinality;
         if (!levels.contains(e.level)) {
             levels[e.level] = nlohmann::json::array();
         }
@@ -283,6 +304,7 @@ void CardinalityHijacker::flushTrace() {
         ofs << out.dump(2);
     }
     traceEntries.clear();
+    missingSubgraphSignatures.clear();
 }
 
 } // namespace planner
