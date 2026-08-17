@@ -3,6 +3,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "common/types/types.h"
@@ -53,6 +54,11 @@ public:
         const binder::SubqueryGraph& subgraph,
         const std::vector<std::string>& appliedPredicateVars) const;
 
+    // Record a provider miss at candidate-construction time. Some candidates are pruned before
+    // the final DP-table trace is collected, so discovery cannot infer these misses afterwards.
+    void recordMissingSubgraphCardinality(const binder::SubqueryGraph& subgraph,
+        const std::vector<std::string>& appliedPredicateVars);
+
     // Append one subgraph observation to the in-memory trace. `cardinality` is the
     // estimate carried by the lowest-cost plan; min/max span all plans of the subgraph.
     void recordSubgraph(const binder::SubqueryGraph& subgraph, uint32_t level,
@@ -93,6 +99,7 @@ private:
         common::cardinality_t minFullCard = 0;
         common::cardinality_t maxFullCard = 0;
         uint32_t planCount = 0;
+        bool missingExternalCardinality = false;
     };
 
     SubgraphInfo describe(const binder::SubqueryGraph& subgraph) const;
@@ -109,6 +116,7 @@ private:
     std::string logDir;
     uint64_t traceFileSeq = 0;
     std::unordered_map<std::string, common::cardinality_t> cardinalityMap;
+    std::unordered_set<std::string> missingSubgraphSignatures;
     std::vector<TraceEntry> traceEntries;
 };
 
